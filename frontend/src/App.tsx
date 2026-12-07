@@ -22,8 +22,11 @@ import {
   SystemSettings,
   TrustHistoryItem,
   PredictiveReport,
-  MaintenanceLog
+  MaintenanceLog,
+  MotorMonitoringData,
+  HardwareOutputsData
 } from './types';
+import { playSimulatedBuzzerAlert } from './utils/demoAudio';
 
 const API_BASE = 'http://localhost:3001/api';
 const WS_URL = 'ws://localhost:3001/ws';
@@ -49,8 +52,22 @@ export function App() {
   const [trustHistory, setTrustHistory] = useState<TrustHistoryItem[]>([]);
   const [maintenanceLogs, setMaintenanceLogs] = useState<MaintenanceLog[]>([]);
   const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [motor, setMotor] = useState<MotorMonitoringData | null>(null);
+  const [hardwareOutputs, setHardwareOutputs] = useState<HardwareOutputsData | null>(null);
+  const [buzzerMuted, setBuzzerMuted] = useState<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const simModeRef = useRef<boolean>(false);
+  const buzzerMutedRef = useRef<boolean>(false);
+  const lastBuzzerBeepRef = useRef<number>(0);
+
+  useEffect(() => {
+    simModeRef.current = simulationMode;
+  }, [simulationMode]);
+
+  useEffect(() => {
+    buzzerMutedRef.current = buzzerMuted;
+  }, [buzzerMuted]);
 
   // Initial data bootstrap
   const fetchAllInitialData = async () => {
@@ -70,6 +87,7 @@ export function App() {
         const live = await liveRes.json();
         setOnline(live.online);
         setSimulationMode(live.simulationMode);
+        simModeRef.current = Boolean(live.simulationMode);
         setDemoRunning(Boolean(live.demoRunning));
         setConnectionState(live.connectionState || 'WAITING FOR DEVICE');
         setSecondsSinceLastPacket(live.secondsSinceLastPacket ?? 0);
@@ -78,6 +96,8 @@ export function App() {
         setConsistency(live.consistency ?? null);
         setBaselines(live.baselines ?? null);
         setPredictive(live.predictive ?? null);
+        setMotor(live.motor ?? null);
+        setHardwareOutputs(live.hardwareOutputs ?? null);
       }
 
       if (histRes.ok) {
@@ -140,7 +160,23 @@ export function App() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'TELEMETRY_UPDATE') {
-            const { telemetry: t, trust: tr, consistency: c, baselines: b, anomalies: a, predictive: p } = msg.data;
+            const {
+              telemetry: t,
+              trust: tr,
+              consistency: c,
+              baselines: b,
+              anomalies: a,
+              predictive: p,
+              motor: m,
+              hardwareOutputs: ho
+            } = msg.data;
+
+            // Strict Live Hardware vs Demo Mode isolation
+            const expectedSource = simModeRef.current ? 'simulator' : 'hardware';
+            if (t?.source && t.source !== expectedSource) {
+              return;
+            }
+
             setTelemetry(t);
             setOnline(true);
             setSecondsSinceLastPacket(0);
@@ -148,6 +184,24 @@ export function App() {
             if (c) setConsistency(c);
             if (b) setBaselines(b);
             if (p) setPredictive(p);
+            if (m) setMotor(m);
+            if (ho) {
+              setHardwareOutputs(ho);
+              if (
+                simModeRef.current &&
+                ho.source === 'SIMULATED' &&
+                ho.buzzer === 'ACTIVE' &&
+                !buzzerMutedRef.current
+              ) {
+                const nowMs = Date.now();
+                if (nowMs - lastBuzzerBeepRef.current >= 4000) {
+                  lastBuzzerBeepRef.current = nowMs;
+                  playSimulatedBuzzerAlert(
+                    ho.condition === 'SEVERE' || ho.condition === 'SENSOR FAULT' ? 'CRITICAL' : 'WARNING'
+                  );
+                }
+              }
+            }
 
             // Append to rolling history
             setHistory(prev => {
@@ -163,8 +217,13 @@ export function App() {
           } else if (msg.type === 'SECURITY_ALERT') {
             setSecurityEvents(prev => [msg.data, ...prev].slice(0, 50));
           } else if (msg.type === 'DEVICE_STATUS_CHANGED') {
-            setOnline(msg.data.online);
-            setSecondsSinceLastPacket(msg.data.secondsSincePacket);
+            if (!simModeRef.current) {
+              setOnline(msg.data.online);
+              setSecondsSinceLastPacket(msg.data.secondsSincePacket);
+              if (!msg.data.online) {
+                setTelemetry(null);
+              }
+            }
           }
         } catch (e) {
           console.error('Error parsing WS message:', e);
@@ -193,6 +252,14 @@ export function App() {
           setOnline(live.online);
           setSecondsSinceLastPacket(live.secondsSinceLastPacket ?? 0);
           setSimulationMode(live.simulationMode);
+          simModeRef.current = Boolean(live.simulationMode);
+          setDemoRunning(Boolean(live.demoRunning));
+          setConnectionState(live.connectionState || 'WAITING FOR DEVICE');
+          if (!live.online) {
+            setTelemetry(null);
+          }
+          if (live.motor) setMotor(live.motor);
+          if (live.hardwareOutputs) setHardwareOutputs(live.hardwareOutputs);
         }
       } catch (e) {
         setOnline(false);
@@ -209,6 +276,7 @@ export function App() {
   const handleToggleSimMode = async (enable: boolean) => {
     try {
       // Clear current dashboard data immediately so Live and Demo never mix
+      simModeRef.current = enable;
       setTelemetry(null);
       setHistory([]);
       setTrust(null);
@@ -219,6 +287,8 @@ export function App() {
       setHealth(null);
       setHealthHistory([]);
       setTrustHistory([]);
+      setMotor(null);
+      setHardwareOutputs(null);
       setOnline(false);
 
       const res = await fetch(`${API_BASE}/settings`, {
@@ -250,10 +320,14 @@ export function App() {
         if (action === 'RESET') {
           setTelemetry(null);
           setHistory([]);
+          setTrust(null);
+          setConsistency(null);
           setPredictive(null);
           setAnomalies([]);
           setSecurityEvents([]);
           setTrustHistory([]);
+          setMotor(null);
+          setHardwareOutputs(null);
         }
         fetchAllInitialData();
       }
@@ -328,6 +402,10 @@ export function App() {
               trust={trust}
               anomalies={anomalies}
               predictive={predictive}
+              motor={motor}
+              hardwareOutputs={hardwareOutputs}
+              buzzerMuted={buzzerMuted}
+              onToggleBuzzerMute={() => setBuzzerMuted(prev => !prev)}
               secondsSinceLastPacket={secondsSinceLastPacket}
               onNavigate={setActivePage}
               onDemoControl={handleDemoControl}
@@ -343,7 +421,12 @@ export function App() {
               trust={trust}
               health={health}
               healthHistory={healthHistory}
+              motor={motor}
+              hardwareOutputs={hardwareOutputs}
+              buzzerMuted={buzzerMuted}
+              onToggleBuzzerMute={() => setBuzzerMuted(prev => !prev)}
               secondsSinceLastPacket={secondsSinceLastPacket}
+              onNavigate={setActivePage}
             />
           )}
 
@@ -392,6 +475,11 @@ export function App() {
               consistency={consistency}
               settings={settings}
               securityEvents={securityEvents}
+              motor={motor}
+              hardwareOutputs={hardwareOutputs}
+              buzzerMuted={buzzerMuted}
+              onToggleBuzzerMute={() => setBuzzerMuted(prev => !prev)}
+              online={online}
               simulationMode={simulationMode}
               onRefreshSettings={fetchAllInitialData}
             />

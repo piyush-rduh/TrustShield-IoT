@@ -10,14 +10,19 @@ import {
   Volume2,
   Cog,
   ArrowRight,
-  ArrowDown,
-  CheckCircle2,
-  Clock,
-  AlertCircle,
   Layers
 } from 'lucide-react';
-import { TelemetryData, TrustReport, DeviceHealth } from '../types';
+import {
+  TelemetryData,
+  TrustReport,
+  DeviceHealth,
+  MotorMonitoringData,
+  HardwareOutputsData
+} from '../types';
 import { InteractiveLineChart } from '../components/InteractiveLineChart';
+import { MotorMonitoringCard } from '../components/MotorMonitoringCard';
+import { HardwareOutputsCard } from '../components/HardwareOutputsCard';
+import { PageId } from '../components/Sidebar';
 
 interface Props {
   online: boolean;
@@ -26,7 +31,12 @@ interface Props {
   trust: TrustReport | null;
   health: DeviceHealth | null;
   healthHistory: DeviceHealth[];
+  motor: MotorMonitoringData | null;
+  hardwareOutputs: HardwareOutputsData | null;
+  buzzerMuted: boolean;
+  onToggleBuzzerMute: () => void;
   secondsSinceLastPacket: number;
+  onNavigate?: (page: PageId) => void;
 }
 
 export const HardwareArchitecturePage: React.FC<Props> = ({
@@ -36,23 +46,27 @@ export const HardwareArchitecturePage: React.FC<Props> = ({
   trust,
   health,
   healthHistory,
-  secondsSinceLastPacket
+  motor,
+  hardwareOutputs,
+  buzzerMuted,
+  onToggleBuzzerMute,
+  secondsSinceLastPacket,
+  onNavigate
 }) => {
   const lastUpdateStr = telemetry?.timestamp
     ? new Date(telemetry.timestamp * 1000).toLocaleTimeString()
     : 'No hardware packet received';
 
   const hardwareStatusTable = [
-    { component: 'ESP32 Dev Module', status: 'Selected', stage: 'SELECTED', bus: 'Wi-Fi / I2C / 1-Wire', note: 'Main controller selected; firmware bridge ready' },
-    { component: 'DHT22 × 2', status: 'Connected', stage: 'INTEGRATED', bus: 'GPIO 4, 16 (1-Wire)', note: 'Dual redundant sensors connected for cross-sensor consensus' },
-    { component: 'BMP280', status: 'Tested', stage: 'TESTED', bus: 'I2C (0x76)', note: 'Individual sensor testing completed; full integration pending' },
-    { component: 'SH1106 OLED', status: 'Detected and tested', stage: 'TESTED', bus: 'I2C (0x3C)', note: 'I2C address 0x3C detected and display output tested' },
-    { component: 'INA219', status: 'Detected; full current measurement path pending', stage: 'DETECTED', bus: 'I2C (0x40)', note: 'I2C device detected; full current measurement path pending' },
-    { component: 'MPU6050', status: 'Tested; readings working', stage: 'TESTED', bus: 'I2C (0x68)', note: 'Individual sensor testing completed; readings working' },
-    { component: 'LEDs × 3', status: 'Planned', stage: 'PLANNED', bus: 'To be finalized', note: 'Status indication LEDs planned' },
-    { component: 'Piezo Buzzer', status: 'Planned', stage: 'PLANNED', bus: 'To be finalized', note: 'Audio alert output planned' },
-    { component: 'L293D', status: 'Wiring/control setup discussed', stage: 'PLANNED', bus: 'To be finalized', note: 'Wiring/control setup discussed; unconfirmed' },
-    { component: 'DC Motor', status: 'Operation unconfirmed', stage: 'NOT COMMISSIONED', bus: 'To be finalized (via L293D)', note: 'Electromechanical response unconfirmed; locked by default' }
+    { component: 'ESP32 Dev Module', status: 'Connected', stage: 'INTEGRATED', bus: 'Wi-Fi / I2C / 1-Wire', note: 'Main controller transmitting live telemetry over Wi-Fi' },
+    { component: 'DHT22 × 2', status: 'Connected', stage: 'INTEGRATED', bus: 'GPIO 4, 5 (1-Wire)', note: 'Dual redundant sensors connected for cross-sensor consensus' },
+    { component: 'BMP280', status: 'Connected', stage: 'INTEGRATED', bus: 'I2C (0x76 / 0x77)', note: 'Barometric pressure & reference temperature active' },
+    { component: 'SH1106 OLED', status: 'Connected', stage: 'INTEGRATED', bus: 'I2C (0x3C)', note: '128×64 local diagnostic display active' },
+    { component: 'INA219', status: 'Optional / Bus sense', stage: 'DETECTED', bus: 'I2C (0x40)', note: 'Bus voltage, current & power monitoring' },
+    { component: 'MPU6050', status: 'Connected', stage: 'INTEGRATED', bus: 'I2C (0x68)', note: '6-DoF accel/gyro & vibration RMS active' },
+    { component: 'LEDs × 3', status: 'GPIO Mapped', stage: 'TESTED', bus: 'GPIO 26 (G), 27 (Y), 33 (R)', note: 'Local trust & fault status LEDs (firmware reporting optional)' },
+    { component: 'Piezo Buzzer', status: 'GPIO Mapped', stage: 'TESTED', bus: 'GPIO 25 (Tone)', note: 'Audio alert output (firmware reporting optional)' },
+    { component: 'Motor Driver + DC Motor', status: 'Safety Interlocked', stage: 'TESTED', bus: 'GPIO 19 (IN1), 23 (IN2)', note: 'Electromechanical actuator guarded by safety interlock; rotation unconfirmed without encoder' }
   ];
 
   const componentCards = [
@@ -117,29 +131,29 @@ export const HardwareArchitecturePage: React.FC<Props> = ({
     {
       name: 'LEDs × 3',
       icon: <Lightbulb className="w-4 h-4 text-amber-500" />,
-      status: 'Planned',
-      connection: 'To be finalized',
+      status: simulationMode ? 'Simulated Active' : (hardwareOutputs?.reported ? 'Reported' : 'GPIO 26 / 27 / 33'),
+      connection: 'GPIO 26 (G), 27 (Y), 33 (R)',
       measurements: 'Visual status indication (Normal / Suspect / Untrusted)',
-      health: 'PLANNED',
-      liveValue: 'Not commissioned'
+      health: simulationMode ? (hardwareOutputs?.condition ?? 'SIMULATED') : (hardwareOutputs?.reported ? 'REPORTED' : 'NOT REPORTED'),
+      liveValue: `G:${hardwareOutputs?.greenLed ?? 'N/R'} · Y:${hardwareOutputs?.yellowLed ?? 'N/R'} · R:${hardwareOutputs?.redLed ?? 'N/R'}`
     },
     {
       name: 'Piezo Buzzer',
       icon: <Volume2 className="w-4 h-4 text-rose-500" />,
-      status: 'Planned',
-      connection: 'To be finalized',
+      status: simulationMode ? 'Simulated Active' : (hardwareOutputs?.reported ? 'Reported' : 'GPIO 25 (Tone)'),
+      connection: 'GPIO 25',
       measurements: 'Audio alerts for critical anomalies & tamper events',
-      health: 'PLANNED',
-      liveValue: 'Not commissioned'
+      health: simulationMode ? (hardwareOutputs?.buzzer ?? 'INACTIVE') : (hardwareOutputs?.reported ? 'REPORTED' : 'NOT REPORTED'),
+      liveValue: `Buzzer: ${hardwareOutputs?.buzzer ?? 'NOT REPORTED'}`
     },
     {
-      name: 'L293D + DC Motor',
+      name: 'Motor Driver + DC Motor',
       icon: <Cog className="w-4 h-4 text-slate-600" />,
-      status: 'Operation unconfirmed',
-      connection: 'To be finalized',
+      status: motor?.status ?? (simulationMode ? 'STOPPED' : 'UNKNOWN'),
+      connection: 'GPIO 19 (IN1), GPIO 23 (IN2)',
       measurements: 'Electromechanical response (interlock-guarded)',
-      health: 'NOT COMMISSIONED',
-      liveValue: 'Safety Locked'
+      health: motor?.health ?? 'NORMAL',
+      liveValue: motor?.confirmationMessage || `Dir: ${motor?.direction ?? 'NONE'} | Cmd: ${motor?.lastCommand ?? 'NONE'}`
     }
   ];
 
@@ -182,6 +196,23 @@ export const HardwareArchitecturePage: React.FC<Props> = ({
           </div>
         </div>
       </div>
+
+      {/* Live Hardware / Simulated Outputs & Motor Diagnostics */}
+      <HardwareOutputsCard
+        outputs={hardwareOutputs}
+        simulationMode={simulationMode}
+        buzzerMuted={buzzerMuted}
+        onToggleBuzzerMute={onToggleBuzzerMute}
+      />
+
+      <MotorMonitoringCard
+        motor={motor}
+        telemetry={telemetry}
+        simulationMode={simulationMode}
+        online={online}
+        compact={false}
+        onNavigateToDetails={onNavigate ? () => onNavigate('powershield') : undefined}
+      />
 
       {/* Visual Architecture Diagram */}
       <div className="bg-white border border-slate-200 rounded p-4 shadow-xs">

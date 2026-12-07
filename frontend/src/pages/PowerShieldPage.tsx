@@ -2,17 +2,25 @@ import React, { useState } from 'react';
 import {
   Zap,
   Activity,
-  AlertTriangle,
-  Lock,
-  Unlock,
   Power,
   RotateCw,
+  RotateCcw,
   ShieldAlert,
-  Info
+  Info,
+  Play
 } from 'lucide-react';
-import { TelemetryData, ConsistencyEvaluation, SystemSettings, SecurityEvent } from '../types';
+import {
+  TelemetryData,
+  ConsistencyEvaluation,
+  SystemSettings,
+  SecurityEvent,
+  MotorMonitoringData,
+  HardwareOutputsData
+} from '../types';
 import { Sparkline } from '../components/Sparkline';
-import { InteractiveLineChart, ChartPoint } from '../components/InteractiveLineChart';
+import { InteractiveLineChart } from '../components/InteractiveLineChart';
+import { MotorMonitoringCard } from '../components/MotorMonitoringCard';
+import { HardwareOutputsCard } from '../components/HardwareOutputsCard';
 
 interface Props {
   telemetry: TelemetryData | null;
@@ -20,6 +28,11 @@ interface Props {
   consistency: ConsistencyEvaluation | null;
   settings: SystemSettings | null;
   securityEvents: SecurityEvent[];
+  motor: MotorMonitoringData | null;
+  hardwareOutputs: HardwareOutputsData | null;
+  buzzerMuted: boolean;
+  onToggleBuzzerMute: () => void;
+  online: boolean;
   simulationMode: boolean;
   onRefreshSettings: () => void;
 }
@@ -30,6 +43,11 @@ export const PowerShieldPage: React.FC<Props> = ({
   consistency,
   settings,
   securityEvents,
+  motor,
+  hardwareOutputs,
+  buzzerMuted,
+  onToggleBuzzerMute,
+  online,
   simulationMode,
   onRefreshSettings
 }) => {
@@ -40,12 +58,12 @@ export const PowerShieldPage: React.FC<Props> = ({
 
   const armed = settings?.motor_safety_armed === 'true';
 
-  const voltHist = history.map(h => h.ina_voltage ?? 0);
-  const currHist = history.map(h => h.ina_current ?? 0);
-  const powerHist = history.map(h => h.ina_power ?? 0);
-  const vibHist = history.map(h => h.mpu_vib_rms ?? 0);
+  const voltHist = history.filter(h => h.ina_voltage != null).map(h => h.ina_voltage as number);
+  const currHist = history.filter(h => h.ina_current != null).map(h => h.ina_current as number);
+  const powerHist = history.filter(h => h.ina_power != null).map(h => h.ina_power as number);
+  const vibHist = history.filter(h => h.mpu_vib_rms != null).map(h => h.mpu_vib_rms as number);
 
-  const handleMotorCommand = async (action: 'START' | 'STOP') => {
+  const handleMotorCommand = async (action: 'START' | 'STOP' | 'FORWARD' | 'REVERSE') => {
     setActionStatus(null);
     setActionError(null);
 
@@ -55,7 +73,7 @@ export const PowerShieldPage: React.FC<Props> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action,
-          speed: motorSpeed,
+          speed: action === 'STOP' ? 0 : motorSpeed,
           safetyConfirmationCode: safetyCode
         })
       });
@@ -63,8 +81,11 @@ export const PowerShieldPage: React.FC<Props> = ({
       const data = await res.json();
       if (!res.ok) {
         setActionError(data.message || data.error || 'Failed to dispatch motor command');
+        onRefreshSettings();
       } else {
-        setActionStatus(`Motor command "${action}" successfully dispatched to controller.`);
+        const targetLabel = data.target === 'SIMULATOR' ? 'Simulator Bench (virtual only)' : 'ESP32 Hardware Controller';
+        setActionStatus(`Motor command "${action}" (${data.direction ?? action}, PWM ${data.speed ?? 0}) dispatched to ${targetLabel}.`);
+        onRefreshSettings();
       }
     } catch (err: any) {
       setActionError(`Network connection error: ${err.message}`);
@@ -72,6 +93,9 @@ export const PowerShieldPage: React.FC<Props> = ({
   };
 
   const electroMech = consistency?.electro_mechanical;
+  const isStalled = Boolean(motor?.stallDetected || electroMech?.state === 'MOTOR_STALL_OR_JAM');
+  const isTamper = electroMech?.state === 'EXTERNAL_VIBRATION_OR_TAMPER';
+  const motorStatusLabel = motor?.status ?? (simulationMode ? 'STOPPED' : 'UNKNOWN');
 
   return (
     <div className="space-y-4">
@@ -93,8 +117,23 @@ export const PowerShieldPage: React.FC<Props> = ({
 
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
             <span className="text-slate-400">MOTOR STATUS:</span>
-            <span className="px-2.5 py-1 rounded font-bold border bg-amber-50 text-amber-800 border-amber-300">
-              NOT COMMISSIONED
+            <span className={`px-2.5 py-1 rounded font-bold border ${
+              motorStatusLabel === 'RUNNING'
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                : motorStatusLabel === 'REVERSE' || motorStatusLabel === 'SIMULATED'
+                  ? 'bg-blue-50 text-blue-800 border-blue-300'
+                  : motorStatusLabel === 'STALLED' || motorStatusLabel === 'FAULT'
+                    ? 'bg-rose-50 text-rose-800 border-rose-300'
+                    : 'bg-slate-100 text-slate-700 border-slate-300'
+            }`}>
+              {motorStatusLabel}
+            </span>
+            <span className={`px-2 py-1 rounded font-bold border text-[10px] ${
+              simulationMode
+                ? 'bg-blue-50 text-blue-700 border-blue-200'
+                : 'bg-slate-50 text-slate-700 border-slate-300'
+            }`}>
+              {simulationMode ? 'SIMULATED' : 'HARDWARE'}
             </span>
             <span className="text-slate-400 ml-1">CORRELATION:</span>
             <span className="px-2.5 py-1 rounded font-bold border bg-slate-900 text-white">
@@ -106,17 +145,38 @@ export const PowerShieldPage: React.FC<Props> = ({
                   fetch('http://localhost:3001/api/simulator/inject', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ type: 'MOTOR_STALL', param: electroMech?.state !== 'STALL_OR_JAM' })
+                    body: JSON.stringify({ type: 'MOTOR_STALL', param: !isStalled })
                   });
                 }}
-                className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-700 text-white font-sans font-medium text-xs"
+                className={`px-2.5 py-1 rounded font-sans font-medium text-xs ${
+                  isStalled
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    : 'bg-rose-600 hover:bg-rose-700 text-white'
+                }`}
               >
-                {electroMech?.state === 'STALL_OR_JAM' ? 'Clear Stall Demo' : 'Simulate Motor Stall'}
+                {isStalled ? 'Clear Stall Demo' : 'Simulate Motor Stall'}
               </button>
             )}
           </div>
         </div>
       </div>
+
+      {/* Dedicated Live Motor Monitoring Card */}
+      <MotorMonitoringCard
+        motor={motor}
+        telemetry={telemetry}
+        simulationMode={simulationMode}
+        online={online}
+        compact={false}
+      />
+
+      {/* Hardware / Simulated Outputs Status Card */}
+      <HardwareOutputsCard
+        outputs={hardwareOutputs}
+        simulationMode={simulationMode}
+        buzzerMuted={buzzerMuted}
+        onToggleBuzzerMute={onToggleBuzzerMute}
+      />
 
       {/* Electro-Mechanical Correlation Diagnosis Card */}
       <div className="bg-white border border-slate-200 rounded p-4 shadow-xs">
@@ -134,27 +194,27 @@ export const PowerShieldPage: React.FC<Props> = ({
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-3 pt-3 border-t border-slate-100 text-xs font-mono">
               <div>
-                <span className="text-slate-400">CURRENT DRAW:</span>
+                <span className="text-slate-400">CURRENT DRAW ({simulationMode ? 'SIM' : 'INA219'}):</span>
                 <div className="text-base font-bold text-slate-800">
-                  {telemetry?.ina_current !== null ? `${telemetry?.ina_current} A` : '--'}
+                  {online && telemetry?.ina_current != null ? `${telemetry.ina_current.toFixed(2)} A` : '--'}
                 </div>
               </div>
               <div>
-                <span className="text-slate-400">VIBRATION RMS:</span>
+                <span className="text-slate-400">VIBRATION RMS ({simulationMode ? 'SIM' : 'MPU6050'}):</span>
                 <div className="text-base font-bold text-slate-800">
-                  {telemetry?.mpu_vib_rms !== null ? `${telemetry?.mpu_vib_rms} g` : '--'}
+                  {online && telemetry?.mpu_vib_rms != null ? `${telemetry.mpu_vib_rms.toFixed(3)} g` : '--'}
                 </div>
               </div>
               <div>
                 <span className="text-slate-400">ELECTRICAL POWER:</span>
                 <div className="text-base font-bold text-slate-800">
-                  {telemetry?.ina_power !== null ? `${telemetry?.ina_power} W` : '--'}
+                  {online && telemetry?.ina_power != null ? `${telemetry.ina_power.toFixed(2)} W` : '--'}
                 </div>
               </div>
               <div>
                 <span className="text-slate-400">BUS VOLTAGE:</span>
                 <div className="text-base font-bold text-slate-800">
-                  {telemetry?.ina_voltage !== null ? `${telemetry?.ina_voltage} V` : '--'}
+                  {online && telemetry?.ina_voltage != null ? `${telemetry.ina_voltage.toFixed(2)} V` : '--'}
                 </div>
               </div>
             </div>
@@ -175,18 +235,18 @@ export const PowerShieldPage: React.FC<Props> = ({
           </div>
           <div className="flex items-center space-x-2 text-[10px] font-mono">
             <span className={`px-2 py-0.5 rounded border ${
-              electroMech?.state === 'STALL_OR_JAM'
+              isStalled
                 ? 'bg-rose-50 text-rose-700 border-rose-200 font-bold'
                 : 'bg-slate-50 text-slate-600 border-slate-200'
             }`}>
-              STALL/JAM: {electroMech?.state === 'STALL_OR_JAM' ? 'DETECTED' : 'NONE'}
+              STALL/JAM: {isStalled ? 'DETECTED' : 'NONE'}
             </span>
             <span className={`px-2 py-0.5 rounded border ${
-              electroMech?.state === 'TAMPER_OR_EXTERNAL_VIBRATION'
+              isTamper
                 ? 'bg-amber-50 text-amber-700 border-amber-200 font-bold'
                 : 'bg-slate-50 text-slate-600 border-slate-200'
             }`}>
-              TAMPERING: {electroMech?.state === 'TAMPER_OR_EXTERNAL_VIBRATION' ? 'SUSPECTED' : 'NONE'}
+              TAMPERING: {isTamper ? 'SUSPECTED' : 'NONE'}
             </span>
           </div>
         </div>
@@ -275,13 +335,34 @@ export const PowerShieldPage: React.FC<Props> = ({
             <div className="flex items-start space-x-2">
               <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
               <div className="space-y-1">
-                <p className="font-semibold text-slate-800">Hardware Interlock Safety Requirements:</p>
+                <p className="font-semibold text-slate-800">
+                  Hardware Interlock Safety Requirements ({simulationMode ? 'Demo Mode — Virtual Simulator Only' : 'Live Hardware Mode — ESP32 Interlock Active'}):
+                </p>
                 <ul className="list-disc list-inside text-slate-600 space-y-0.5">
-                  <li>Never start the motor automatically on system boot.</li>
-                  <li>Verify 12V external power supply wiring, common ground, and L293D heat sinking.</li>
-                  <li>Arming must be explicitly enabled in Settings before actuator pins are energized.</li>
+                  <li>Never start the motor automatically on system boot or when switching modes.</li>
+                  <li>Verify 12V external power supply wiring, common ground, and L293D thermal limits before arming in Settings.</li>
+                  <li>{simulationMode
+                    ? 'In Demo Mode, commands modify ONLY simulator state and NEVER energize physical ESP32 motor pins.'
+                    : 'In Live Hardware Mode, both Settings arming and confirmation code SAFETY_OVERRIDE_ARMED are strictly enforced.'}</li>
                 </ul>
               </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-50 border border-slate-200 rounded p-2.5 text-xs font-mono">
+            <div>
+              <span className="text-[10px] text-slate-400 block">CURRENT MOTOR STATE</span>
+              <span className="font-bold text-slate-900">{motorStatusLabel} ({motor?.direction ?? 'NONE'})</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-400 block">LAST MOTOR COMMAND</span>
+              <span className="font-bold text-slate-900">{motor?.lastCommand ?? 'NONE'}</span>
+            </div>
+            <div>
+              <span className="text-[10px] text-slate-400 block">COMMAND TARGET</span>
+              <span className={`font-bold ${simulationMode ? 'text-blue-700' : 'text-emerald-700'}`}>
+                {simulationMode ? 'SIMULATOR ONLY (SAFE)' : 'PHYSICAL ESP32 HARDWARE'}
+              </span>
             </div>
           </div>
 
@@ -297,7 +378,7 @@ export const PowerShieldPage: React.FC<Props> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
             <div>
               <label className="block text-xs font-semibold text-slate-700 font-mono mb-1">
                 PWM SPEED CONTROL (0 - 255)
@@ -329,30 +410,55 @@ export const PowerShieldPage: React.FC<Props> = ({
                 className="w-full text-xs font-mono px-2.5 py-1.5 border border-slate-300 rounded focus:outline-hidden focus:border-slate-500"
               />
             </div>
+          </div>
 
-            <div className="flex items-end space-x-2">
-              <button
-                onClick={() => handleMotorCommand('START')}
-                disabled={!armed}
-                title={armed ? 'Dispatch motor start command' : 'Disabled: Motor safety interlock is locked & DC motor is not commissioned'}
-                className={`flex-1 font-mono text-xs font-semibold py-1.5 px-3 rounded flex items-center justify-center space-x-1 ${
-                  armed
-                    ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                    : 'bg-slate-200 text-slate-400 cursor-not-allowed'
-                }`}
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>{armed ? 'START MOTOR' : 'MOTOR LOCKED'}</span>
-              </button>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+            <button
+              onClick={() => handleMotorCommand('START')}
+              title={armed ? 'Start motor (Forward)' : 'Interlock locked: click to view safety rejection or arm in Settings'}
+              className={`font-mono text-xs font-semibold py-2 px-3 rounded flex items-center justify-center space-x-1.5 ${
+                armed
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                  : 'bg-slate-200 hover:bg-slate-300 text-slate-600'
+              }`}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>START</span>
+            </button>
 
-              <button
-                onClick={() => handleMotorCommand('STOP')}
-                className="flex-1 bg-rose-600 hover:bg-rose-700 text-white font-mono text-xs font-semibold py-1.5 px-3 rounded flex items-center justify-center space-x-1"
-              >
-                <Power className="w-3.5 h-3.5" />
-                <span>EMERGENCY STOP</span>
-              </button>
-            </div>
+            <button
+              onClick={() => handleMotorCommand('FORWARD')}
+              title={armed ? 'Run motor forward' : 'Interlock locked: click to view safety rejection or arm in Settings'}
+              className={`font-mono text-xs font-semibold py-2 px-3 rounded flex items-center justify-center space-x-1.5 ${
+                armed
+                  ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                  : 'bg-slate-200 hover:bg-slate-300 text-slate-600'
+              }`}
+            >
+              <RotateCw className="w-3.5 h-3.5" />
+              <span>FORWARD</span>
+            </button>
+
+            <button
+              onClick={() => handleMotorCommand('REVERSE')}
+              title={armed ? 'Run motor in reverse' : 'Interlock locked: click to view safety rejection or arm in Settings'}
+              className={`font-mono text-xs font-semibold py-2 px-3 rounded flex items-center justify-center space-x-1.5 ${
+                armed
+                  ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                  : 'bg-slate-200 hover:bg-slate-300 text-slate-600'
+              }`}
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>REVERSE</span>
+            </button>
+
+            <button
+              onClick={() => handleMotorCommand('STOP')}
+              className="bg-rose-600 hover:bg-rose-700 text-white font-mono text-xs font-semibold py-2 px-3 rounded flex items-center justify-center space-x-1.5"
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>STOP</span>
+            </button>
           </div>
 
           {/* Motor Activation & Interlock History */}

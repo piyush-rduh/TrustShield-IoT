@@ -3,13 +3,11 @@ import {
   ShieldCheck,
   CheckCircle2,
   AlertTriangle,
-  XCircle,
-  HelpCircle,
   GitCompare,
-  ArrowRight,
   TrendingUp,
   RotateCcw,
-  History
+  History,
+  HeartPulse
 } from 'lucide-react';
 import {
   TrustReport,
@@ -48,8 +46,25 @@ export const SensorTruthPage: React.FC<Props> = ({
 }) => {
   const [selectedMetric, setSelectedMetric] = useState<keyof TelemetryData>('dht1_temp');
   const [ackMsg, setAckMsg] = useState<string | null>(null);
+  const [demoActionMsg, setDemoActionMsg] = useState<string | null>(null);
 
   const alpha = parseFloat(settings?.baseline_learning_rate || '0.05');
+
+  const handleDemoInject = async (type: string, label: string, param?: unknown) => {
+    setDemoActionMsg(null);
+    try {
+      const res = await fetch('http://localhost:3001/api/simulator/inject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, param })
+      });
+      if (res.ok) {
+        setDemoActionMsg(`Simulated fault action dispatched: ${label}`);
+      }
+    } catch (err: any) {
+      setDemoActionMsg(`Error dispatching simulation: ${err.message}`);
+    }
+  };
 
   const handleAcknowledgeSensor = async (sensorKey: string) => {
     setAckMsg(null);
@@ -95,12 +110,18 @@ export const SensorTruthPage: React.FC<Props> = ({
             <div>
               <div className="text-[10px] text-slate-400">COMPOSITE SCORE</div>
               <div className="text-xl font-bold text-slate-800">
-                {trust?.overall?.compositeScore ?? 98}%
+                {trust?.overall?.compositeScore != null ? `${trust.overall.compositeScore}%` : '—'}
               </div>
             </div>
             <div className="border-l border-slate-200 pl-3">
               <div className="text-[10px] text-slate-400">STATE</div>
-              <TrustStateBadge state={trust?.overall?.overallState ?? 'NORMAL'} />
+              {trust?.overall?.overallState ? (
+                <TrustStateBadge state={trust.overall.overallState} />
+              ) : (
+                <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200 bg-slate-100 text-slate-500 font-mono text-xs">
+                  AWAITING DATA
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -154,34 +175,45 @@ export const SensorTruthPage: React.FC<Props> = ({
       )}
 
       {simulationMode && (
-        <div className="bg-blue-50/60 border border-blue-200 rounded p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold text-blue-900">Demo Mode — Trust Transition Controls:</span>
-          <div className="flex flex-wrap gap-2">
-            <button
-              onClick={() => fetch('http://localhost:3001/api/simulator/inject', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'DRIFT_DHT2_DEMO' })
-              })}
-              className="px-2.5 py-1 rounded bg-white border border-blue-300 text-blue-800 hover:bg-blue-100 font-medium"
-            >
-              Trigger Drift (SUSPECT)
-            </button>
-            <button
-              onClick={() => fetch('http://localhost:3001/api/simulator/inject', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'SENSOR_OFFLINE', param: 'dht2' })
-              })}
-              className="px-2.5 py-1 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium"
-            >
-              Simulate Disconnect (UNTRUSTED)
-            </button>
-            <button
-              onClick={() => fetch('http://localhost:3001/api/simulator/inject', {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'SENSOR_RECOVERY' })
-              })}
-              className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 font-medium"
-            >
-              Simulate Recovery (REVALIDATING → NORMAL)
-            </button>
+        <div className="bg-blue-50/60 border border-blue-200 rounded p-3 space-y-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-blue-900">Demo Mode — Trust Transition Controls (SIMULATED):</span>
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => handleDemoInject('DRIFT_DHT2_DEMO', 'Trigger Drift (SUSPECT)')}
+                className="px-2.5 py-1 rounded bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
+              >
+                Trigger Drift (SUSPECT)
+              </button>
+              <button
+                onClick={() => handleDemoInject('SENSOR_OFFLINE', 'Simulate Disconnect (UNTRUSTED)', 'dht2')}
+                className="px-2.5 py-1 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium"
+              >
+                Simulate Disconnect (UNTRUSTED)
+              </button>
+              <button
+                onClick={() => handleDemoInject('SEVERE_ANOMALY', 'Severe Anomaly (CRITICAL)')}
+                className="px-2.5 py-1 rounded bg-white border border-rose-400 text-rose-900 hover:bg-rose-100 font-medium"
+              >
+                Severe Anomaly
+              </button>
+              <button
+                onClick={() => handleDemoInject('SENSOR_RECOVERY', 'Simulate Recovery (REVALIDATING -> NORMAL)')}
+                className="px-2.5 py-1 rounded bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 font-medium"
+              >
+                Simulate Recovery (REVALIDATING → NORMAL)
+              </button>
+              <button
+                onClick={() => handleDemoInject('RESET', 'Reset Faults')}
+                className="px-2.5 py-1 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-medium"
+              >
+                Reset Faults
+              </button>
+            </div>
           </div>
+          {demoActionMsg && (
+            <div className="font-mono text-[11px] text-blue-800">{demoActionMsg}</div>
+          )}
         </div>
       )}
 
@@ -198,34 +230,59 @@ export const SensorTruthPage: React.FC<Props> = ({
 
         <div className="divide-y divide-slate-100">
           {sensorEntries.map(s => {
-            const score = s.data?.score ?? 98;
-            const state = s.data?.state ?? 'NORMAL';
-            const reason = s.data?.reason ?? 'Nominal operational behavior, consistent with baseline.';
+            const hasData = Boolean(s.data);
+            const score = s.data?.score ?? null;
+            const state = s.data?.state ?? null;
+            const cleanStreak = s.data?.cleanStreak ?? 0;
+            const reason = s.data?.reason ?? 'Awaiting validated telemetry packet from active source.';
+            const predSensor = predictive?.sensors?.[s.key];
+            const linkedWarnings = (predictive?.warnings ?? []).filter(w => w.sensorKey === s.key);
 
             return (
-              <div key={s.key} className="p-3 hover:bg-slate-50/50 transition-colors">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-1.5">
-                  <div className="flex items-center space-x-2">
+              <div key={s.key} className="p-3.5 hover:bg-slate-50/50 transition-colors space-y-2">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-xs text-slate-900 font-sans">
                       {s.label}
                     </span>
-                    <TrustStateBadge state={state} size="sm" />
+                    {state ? (
+                      <TrustStateBadge state={state} size="sm" />
+                    ) : (
+                      <span className="px-2 py-0.5 rounded border border-slate-200 bg-slate-100 text-slate-500 font-mono text-[11px]">
+                        AWAITING DATA
+                      </span>
+                    )}
+                    {predSensor && predSensor.healthScore !== null && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-700 font-mono text-[10px]">
+                        <HeartPulse className="w-3 h-3 mr-1 text-slate-500" />
+                        Health: {predSensor.healthScore}/100 ({predSensor.riskCategory})
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center space-x-3 font-mono text-xs">
                     <span className="text-slate-400">CONFIDENCE:</span>
                     <div className="w-24 bg-slate-200 h-2 rounded-full overflow-hidden">
                       <div
-                        className={`h-full ${
-                          score >= 80 ? 'bg-emerald-500' : score >= 50 ? 'bg-amber-500' : 'bg-rose-500'
+                        className={`h-full transition-all ${
+                          score == null
+                            ? 'bg-slate-300'
+                            : score >= 80
+                              ? 'bg-emerald-500'
+                              : score >= 50
+                                ? 'bg-amber-500'
+                                : 'bg-rose-500'
                         }`}
-                        style={{ width: `${score}%` }}
+                        style={{ width: `${score ?? 0}%` }}
                       />
                     </div>
-                    <span className="font-bold text-slate-800 w-8 text-right">{score}%</span>
+                    <span className="font-bold text-slate-800 w-10 text-right">
+                      {score != null ? `${score}%` : '—'}
+                    </span>
                     <button
                       onClick={() => handleAcknowledgeSensor(s.key)}
-                      className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[10px] font-semibold text-slate-700 flex items-center space-x-1"
+                      disabled={!hasData}
+                      className="px-2 py-0.5 rounded border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed text-[10px] font-semibold text-slate-700 flex items-center space-x-1"
                       title="Acknowledge alert and place sensor into REVALIDATING verification"
                     >
                       <RotateCcw className="w-3 h-3 mr-1" />
@@ -234,12 +291,30 @@ export const SensorTruthPage: React.FC<Props> = ({
                   </div>
                 </div>
 
-                <div className="text-xs text-slate-600 flex items-start space-x-1.5 mt-1">
+                {state === 'REVALIDATING' && (
+                  <div className="bg-blue-50/70 border border-blue-200 rounded p-2 flex items-center justify-between gap-3 text-[11px] font-mono text-blue-900">
+                    <span>RECOVERY PROGRESS: {Math.min(5, cleanStreak)} / 5 clean verification cycles</span>
+                    <div className="w-32 bg-blue-200 h-1.5 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-blue-600 transition-all"
+                        style={{ width: `${Math.min(100, (cleanStreak / 5) * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="text-xs text-slate-600 flex items-start space-x-1.5">
                   <span className="font-mono text-[10px] text-slate-400 uppercase shrink-0 mt-0.5">
                     EXPLANATION:
                   </span>
                   <p className="text-xs font-sans text-slate-700">{reason}</p>
                 </div>
+
+                {linkedWarnings.length > 0 && (
+                  <div className="text-[11px] bg-amber-50 border border-amber-200 text-amber-900 rounded px-2.5 py-1.5">
+                    <strong>Linked Predictive Warning:</strong> {linkedWarnings[0].observedBehaviour}
+                  </div>
+                )}
               </div>
             );
           })}

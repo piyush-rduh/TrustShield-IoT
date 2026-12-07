@@ -132,6 +132,8 @@ export const HistoryReportsPage: React.FC<Props> = ({
     });
 
   const filtered = history.filter(row => {
+    if (selectedSensor === 'REAL HARDWARE' && row.source !== 'hardware') return false;
+    if (selectedSensor === 'SIMULATOR' && row.source !== 'simulator') return false;
     if (searchTerm) {
       const term = searchTerm.toLowerCase();
       if (!String(row.seq).includes(term) && !row.device_id.toLowerCase().includes(term)) {
@@ -447,19 +449,19 @@ export const HistoryReportsPage: React.FC<Props> = ({
                         </span>
                       </td>
                       <td>
-                        {row.dht1_temp !== null ? `${row.dht1_temp}°C / ${row.dht1_hum}%` : '--'}
+                        {row.dht1_temp != null ? `${row.dht1_temp}°C / ${row.dht1_hum ?? '--'}%` : 'OFFLINE'}
                       </td>
                       <td>
-                        {row.dht2_temp !== null ? `${row.dht2_temp}°C / ${row.dht2_hum}%` : '--'}
+                        {row.dht2_temp != null ? `${row.dht2_temp}°C / ${row.dht2_hum ?? '--'}%` : 'OFFLINE'}
                       </td>
                       <td>
-                        {row.bmp_press !== null ? `${row.bmp_press}hPa / ${row.bmp_temp}°C` : '--'}
+                        {row.bmp_press != null ? `${row.bmp_press}hPa / ${row.bmp_temp ?? '--'}°C` : 'OFFLINE'}
                       </td>
                       <td>
-                        {row.ina_voltage !== null ? `${row.ina_voltage}V / ${row.ina_current}A / ${row.ina_power}W` : '--'}
+                        {row.ina_voltage != null ? `${row.ina_voltage}V / ${row.ina_current ?? '--'}A / ${row.ina_power ?? '--'}W` : 'OFFLINE'}
                       </td>
                       <td className="font-semibold text-slate-800">
-                        {row.mpu_vib_rms !== null ? `${row.mpu_vib_rms}g` : '--'}
+                        {row.mpu_vib_rms != null ? `${row.mpu_vib_rms}g` : 'OFFLINE'}
                       </td>
                       <td>
                         <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-1 py-0.5 rounded border border-emerald-200">

@@ -17,11 +17,16 @@ class HardwareSimulator {
     this.state = {
       baseTemp: 24.5,
       dht1Drift: 0.0,
+      dht1DriftTarget: 0.0,
       dht2Drift: 0.0,
       bmpDrift: 0.0,
       baseHum: 48.0,
       basePress: 1012.8,
       motorRunning: false,
+      motorDirection: 'NONE', // 'NONE' | 'FORWARD' | 'REVERSE'
+      motorSpeed: 0,
+      lastMotorCommand: 'NONE',
+      lastMotorCommandTime: null,
       motorCurrent: 0.0,
       vibrationRms: 0.04,
       dht1Fail: false,
@@ -59,9 +64,16 @@ class HardwareSimulator {
     this.seq += 1;
     const now = Math.floor(Date.now() / 1000);
 
-    // Gradual realistic drift progression toward target
+    // Gradual realistic drift progression toward target (and smooth recovery to 0)
     if (Math.abs(this.state.dht2DriftTarget - this.state.dht2Drift) > 0.05) {
-      this.state.dht2Drift += (this.state.dht2DriftTarget - this.state.dht2Drift) * 0.25;
+      this.state.dht2Drift += (this.state.dht2DriftTarget - this.state.dht2Drift) * 0.4;
+    } else {
+      this.state.dht2Drift = this.state.dht2DriftTarget;
+    }
+    if (Math.abs(this.state.dht1DriftTarget - this.state.dht1Drift) > 0.05) {
+      this.state.dht1Drift += (this.state.dht1DriftTarget - this.state.dht1Drift) * 0.4;
+    } else {
+      this.state.dht1Drift = this.state.dht1DriftTarget;
     }
 
     // Dynamic physical jitter
@@ -77,8 +89,9 @@ class HardwareSimulator {
     let az = 1.0 + (Math.random() - 0.5) * 0.04; // 1g gravity
 
     if (this.state.motorRunning) {
-      motorCurrent = 0.22 + Math.random() * 0.03;
-      vibRms = 0.32 + Math.random() * 0.08;
+      const pwmFactor = Math.max(0.3, (this.state.motorSpeed || 200) / 255);
+      motorCurrent = 0.16 + 0.10 * pwmFactor + Math.random() * 0.025;
+      vibRms = 0.24 + 0.14 * pwmFactor + Math.random() * 0.05;
       ax += (Math.random() - 0.5) * 0.3;
       ay += (Math.random() - 0.5) * 0.3;
       az += (Math.random() - 0.5) * 0.2;
@@ -86,9 +99,15 @@ class HardwareSimulator {
 
     // Apply manual injections if active
     if (this.state.motorStall) {
-      motorCurrent = 0.48; // high stall current
-      vibRms = 0.02; // zero rotation
+      motorCurrent = 0.48 + Math.random() * 0.05; // high stall current
+      vibRms = 0.015 + Math.random() * 0.008; // zero rotation / minimal vibration
     }
+
+    const simMotorStatus = this.state.motorStall
+      ? 'STALLED'
+      : this.state.motorRunning
+        ? (this.state.motorDirection === 'REVERSE' ? 'REVERSE' : 'RUNNING')
+        : 'STOPPED';
 
     let dht1_temp = this.state.dht1Fail ? null : Number((this.state.baseTemp + this.state.dht1Drift + ambientTempJitter).toFixed(1));
     const dht1_hum = this.state.dht1Fail ? null : Number((this.state.baseHum + humJitter).toFixed(1));
@@ -143,7 +162,12 @@ class HardwareSimulator {
       mpu_vib_rms,
       wifi_rssi: -58 + Math.floor((Math.random() - 0.5) * 6),
       heap_free: 218400 + Math.floor((Math.random() - 0.5) * 1200),
-      loop_time_ms: 14 + Math.floor(Math.random() * 4)
+      loop_time_ms: 14 + Math.floor(Math.random() * 4),
+      motor_status: simMotorStatus,
+      motor_direction: this.state.motorRunning || this.state.motorStall ? this.state.motorDirection : 'NONE',
+      motor_pwm: this.state.motorRunning || this.state.motorStall ? (this.state.motorSpeed || 200) : 0,
+      last_motor_command: this.state.lastMotorCommand,
+      last_motor_command_time: this.state.lastMotorCommandTime
     };
 
     // Calculate valid HMAC signature using standard key
@@ -160,6 +184,7 @@ class HardwareSimulator {
   // Fault Injection helpers for Demo Mode verification
   injectDhtDrift(deltaDegrees = 3.2, target = 'dht2') {
     if (target === 'dht1') {
+      this.state.dht1DriftTarget = deltaDegrees;
       this.state.dht1Drift = deltaDegrees;
     } else {
       this.state.dht2DriftTarget = deltaDegrees;
@@ -171,8 +196,13 @@ class HardwareSimulator {
   }
 
   injectSevereAnomaly() {
+    this.state.dht1DriftTarget = 24.0;
     this.state.dht1Drift = 24.0; // triggers thermal overheat
     this.state.motorStall = true;
+    this.state.motorDirection = 'FORWARD';
+    this.state.motorSpeed = this.state.motorSpeed || 220;
+    this.state.lastMotorCommand = 'SIMULATED SEVERE ANOMALY';
+    this.state.lastMotorCommandTime = Date.now();
   }
 
   injectFrozenSensor(sensor = 'dht2') {
@@ -182,6 +212,41 @@ class HardwareSimulator {
 
   injectMotorStall(stall = true) {
     this.state.motorStall = stall;
+    if (stall) {
+      if (this.state.motorDirection === 'NONE') {
+        this.state.motorDirection = 'FORWARD';
+      }
+      if (!this.state.motorSpeed) {
+        this.state.motorSpeed = 200;
+      }
+      this.state.lastMotorCommand = 'START (STALL FAULT)';
+      this.state.lastMotorCommandTime = Date.now();
+    } else if (!this.state.motorRunning) {
+      this.state.motorDirection = 'NONE';
+      this.state.motorSpeed = 0;
+    }
+  }
+
+  setMotorCommand(action, speed = 200) {
+    const act = String(action || '').toUpperCase();
+    const clampedSpeed = Math.max(0, Math.min(255, Number(speed) || 200));
+    this.state.lastMotorCommand = act;
+    this.state.lastMotorCommandTime = Date.now();
+
+    if (act === 'STOP' || act === 'OFF') {
+      this.state.motorRunning = false;
+      this.state.motorDirection = 'NONE';
+      this.state.motorSpeed = 0;
+      this.state.motorStall = false;
+    } else if (act === 'REVERSE') {
+      this.state.motorRunning = true;
+      this.state.motorDirection = 'REVERSE';
+      this.state.motorSpeed = clampedSpeed;
+    } else if (act === 'START' || act === 'RUN' || act === 'FORWARD') {
+      this.state.motorRunning = true;
+      this.state.motorDirection = 'FORWARD';
+      this.state.motorSpeed = clampedSpeed;
+    }
   }
 
   injectSensorOffline(sensor, offline = true) {
@@ -193,16 +258,36 @@ class HardwareSimulator {
   }
 
   triggerRecovery() {
-    this.resetInjections();
+    // Gradually return drifted readings to baseline while clearing sensor faults & stall
+    this.state.dht1DriftTarget = 0.0;
+    this.state.dht2DriftTarget = 0.0;
+    this.state.bmpDrift = 0.0;
+    this.state.motorStall = false;
+    if (!this.state.motorRunning) {
+      this.state.motorDirection = 'NONE';
+      this.state.motorSpeed = 0;
+    }
+    this.state.dht1Fail = false;
+    this.state.dht2Fail = false;
+    this.state.bmpFail = false;
+    this.state.inaFail = false;
+    this.state.mpuFail = false;
+    this.state.frozenSensor = null;
+    this.state.frozenValue = null;
   }
 
   resetInjections() {
     this.state.dht1Drift = 0.0;
+    this.state.dht1DriftTarget = 0.0;
     this.state.dht2Drift = 0.0;
     this.state.dht2DriftTarget = 0.0;
     this.state.bmpDrift = 0.0;
     this.state.motorStall = false;
     this.state.motorRunning = false;
+    this.state.motorDirection = 'NONE';
+    this.state.motorSpeed = 0;
+    this.state.lastMotorCommand = 'NONE';
+    this.state.lastMotorCommandTime = null;
     this.state.dht1Fail = false;
     this.state.dht2Fail = false;
     this.state.bmpFail = false;

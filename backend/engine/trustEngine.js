@@ -10,6 +10,10 @@
 
 class TrustEngine {
   constructor() {
+    this.reset();
+  }
+
+  reset() {
     this.sensorStates = {
       dht1: { score: 98, state: 'NORMAL', cleanStreak: 10, reason: 'Nominal operational status' },
       dht2: { score: 98, state: 'NORMAL', cleanStreak: 10, reason: 'Nominal operational status' },
@@ -115,10 +119,10 @@ class TrustEngine {
     if (peerTemp !== null && !isNaN(peerTemp)) {
       const diff = Math.abs(temp - peerTemp);
       if (diff > 4.0) {
-        score -= 30;
+        score -= 35;
         reasons.push(`Diverges from peer DHT by ${diff.toFixed(1)}°C (threshold: 4.0°C).`);
       } else if (diff > 2.5) {
-        score -= 15;
+        score -= 20;
         reasons.push(`Moderate divergence from peer DHT by ${diff.toFixed(1)}°C.`);
       }
     }
@@ -128,6 +132,9 @@ class TrustEngine {
       if (diffBmp > 4.5) {
         score -= 20;
         reasons.push(`Diverges from BMP280 temperature by ${diffBmp.toFixed(1)}°C.`);
+      } else if (diffBmp > 2.5) {
+        score -= 15;
+        reasons.push(`Moderate divergence from BMP280 temperature by ${diffBmp.toFixed(1)}°C.`);
       }
     }
 

@@ -12,9 +12,24 @@ const crypto = require('crypto');
 
 class SecurityGuard {
   constructor() {
-    this.lastKnownSeq = 0;
-    this.seenSequences = new Set();
+    this.activeSource = 'hardware';
+    this.trackers = {
+      hardware: { lastKnownSeq: 0, seenSequences: new Set() },
+      simulator: { lastKnownSeq: 0, seenSequences: new Set() }
+    };
     this.maxSeenCache = 500;
+  }
+
+  get lastKnownSeq() {
+    return this.trackers[this.activeSource].lastKnownSeq;
+  }
+
+  set lastKnownSeq(val) {
+    this.trackers[this.activeSource].lastKnownSeq = val;
+  }
+
+  setActiveSource(source = 'hardware') {
+    this.activeSource = source === 'simulator' ? 'simulator' : 'hardware';
   }
 
   /**
@@ -28,6 +43,8 @@ class SecurityGuard {
     };
 
     const now = Math.floor(Date.now() / 1000);
+    const sourceKey = (packet.source === 'simulator' || packet.isSimulated) ? 'simulator' : 'hardware';
+    const tracker = this.trackers[sourceKey];
 
     // 1. Device ID verification
     if (!packet.device_id || packet.device_id !== expectedDeviceId) {
@@ -56,13 +73,13 @@ class SecurityGuard {
       return result;
     }
 
-    if (this.seenSequences.has(seq) || seq <= this.lastKnownSeq) {
+    if (tracker.seenSequences.has(seq) || seq <= tracker.lastKnownSeq) {
       result.valid = false;
       result.severity = 'CRITICAL';
       result.events.push({
         event_type: 'REPLAY_ATTACK_DETECTED',
         severity: 'CRITICAL',
-        details: `Replay attempt detected! Packet sequence #${seq} has already been processed or is older than highest verified seq (#${this.lastKnownSeq}).`,
+        details: `Replay attempt detected! Packet sequence #${seq} has already been processed or is older than highest verified seq (#${tracker.lastKnownSeq}).`,
         seq_num: seq
       });
       return result;
@@ -103,12 +120,12 @@ class SecurityGuard {
     }
 
     // Passed all cybersecurity checks!
-    this.lastKnownSeq = seq;
-    this.seenSequences.add(seq);
-    if (this.seenSequences.size > this.maxSeenCache) {
+    tracker.lastKnownSeq = seq;
+    tracker.seenSequences.add(seq);
+    if (tracker.seenSequences.size > this.maxSeenCache) {
       // Keep cache size bounded
-      const oldest = Array.from(this.seenSequences).slice(0, 100);
-      oldest.forEach(s => this.seenSequences.delete(s));
+      const oldest = Array.from(tracker.seenSequences).slice(0, 100);
+      oldest.forEach(s => tracker.seenSequences.delete(s));
     }
 
     return result;
@@ -133,9 +150,14 @@ class SecurityGuard {
       .digest('hex');
   }
 
-  resetSequence(newSeq = 0) {
-    this.lastKnownSeq = newSeq;
-    this.seenSequences.clear();
+  resetSequence(newSeq = 0, source = null) {
+    if (source && this.trackers[source]) {
+      this.trackers[source].lastKnownSeq = newSeq;
+      this.trackers[source].seenSequences.clear();
+    } else {
+      this.trackers[this.activeSource].lastKnownSeq = newSeq;
+      this.trackers[this.activeSource].seenSequences.clear();
+    }
   }
 }
 

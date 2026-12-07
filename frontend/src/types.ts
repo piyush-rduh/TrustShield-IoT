@@ -26,6 +26,61 @@ export interface TelemetryData {
   verified?: number;
   signature?: string;
   receivedAt?: number;
+  motor_status?: MotorStatusType;
+  motor_direction?: MotorDirection;
+  motor_pwm?: number;
+  last_motor_command?: string;
+  last_motor_command_time?: number | null;
+  led_green?: boolean;
+  led_yellow?: boolean;
+  led_red?: boolean;
+  buzzer_active?: boolean;
+}
+
+export type MotorStatusType =
+  | 'RUNNING'
+  | 'STOPPED'
+  | 'REVERSE'
+  | 'STALLED'
+  | 'FAULT'
+  | 'UNKNOWN'
+  | 'SIMULATED';
+
+export type MotorDirection = 'FORWARD' | 'REVERSE' | 'NONE';
+
+export interface MotorMonitoringData {
+  status: MotorStatusType;
+  commandedState: string;
+  confirmedState: string;
+  rotationConfirmed: boolean;
+  confirmationMessage: string | null;
+  direction: MotorDirection;
+  speed: number | null;
+  current: number | null;
+  voltage: number | null;
+  power: number | null;
+  vibrationRms: number | null;
+  health: 'NORMAL' | 'WARNING' | 'CRITICAL';
+  stallDetected: boolean;
+  stallReason: string | null;
+  lastCommand: string;
+  lastCommandTime: number | null;
+  lastUpdateTime: number | null;
+  source: 'HARDWARE' | 'SIMULATOR';
+  isSimulated: boolean;
+}
+
+export type OutputStateValue = 'ON' | 'OFF' | 'NOT REPORTED';
+export type BuzzerStateValue = 'ACTIVE' | 'INACTIVE' | 'NOT REPORTED';
+
+export interface HardwareOutputsData {
+  source: 'HARDWARE' | 'SIMULATED';
+  reported: boolean;
+  condition: string;
+  greenLed: OutputStateValue;
+  yellowLed: OutputStateValue;
+  redLed: OutputStateValue;
+  buzzer: BuzzerStateValue;
 }
 
 export type TrustState = 'NORMAL' | 'SUSPECT' | 'UNTRUSTED' | 'REVALIDATING';

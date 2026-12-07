@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   HeartPulse,
@@ -8,16 +8,21 @@ import {
   Play,
   Square,
   RotateCcw,
-  Wifi
+  Wifi,
+  FlaskConical
 } from 'lucide-react';
 import {
   TelemetryData,
   TrustReport,
   AnomalyItem,
-  PredictiveReport
+  PredictiveReport,
+  MotorMonitoringData,
+  HardwareOutputsData
 } from '../types';
 import { TrustStateBadge } from '../components/TrustStateBadge';
 import { InteractiveLineChart } from '../components/InteractiveLineChart';
+import { MotorMonitoringCard } from '../components/MotorMonitoringCard';
+import { HardwareOutputsCard } from '../components/HardwareOutputsCard';
 import { PageId } from '../components/Sidebar';
 
 interface Props {
@@ -30,6 +35,10 @@ interface Props {
   trust: TrustReport | null;
   anomalies: AnomalyItem[];
   predictive: PredictiveReport | null;
+  motor: MotorMonitoringData | null;
+  hardwareOutputs: HardwareOutputsData | null;
+  buzzerMuted: boolean;
+  onToggleBuzzerMute: () => void;
   secondsSinceLastPacket: number;
   onNavigate: (page: PageId) => void;
   onDemoControl: (action: 'START' | 'STOP' | 'RESET') => void;
@@ -46,11 +55,32 @@ export const OverviewPage: React.FC<Props> = ({
   trust,
   anomalies,
   predictive,
+  motor,
+  hardwareOutputs,
+  buzzerMuted,
+  onToggleBuzzerMute,
   secondsSinceLastPacket,
   onNavigate,
   onDemoControl,
   onDeviceConnection
 }) => {
+  const [demoScenarioMsg, setDemoScenarioMsg] = useState<string | null>(null);
+
+  const triggerDemoScenario = async (type: string, label: string, param?: unknown) => {
+    setDemoScenarioMsg(null);
+    try {
+      const res = await fetch('http://localhost:3001/api/simulator/inject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type, param })
+      });
+      if (res.ok) {
+        setDemoScenarioMsg(`Scenario triggered: ${label}`);
+      }
+    } catch (err: any) {
+      setDemoScenarioMsg(`Failed to trigger scenario: ${err.message}`);
+    }
+  };
   const sensorAvailability = [
     telemetry?.dht1_temp != null,
     telemetry?.dht2_temp != null,
@@ -70,26 +100,74 @@ export const OverviewPage: React.FC<Props> = ({
     <div className="space-y-5">
       {/* Operating Mode & Device Connection Bar */}
       {simulationMode ? (
-        <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div className="text-xs text-blue-900">
-            <span className="font-semibold">DEMO MODE ACTIVE — SIMULATED DATA:</span>{' '}
-            Generating realistic sensor telemetry, SensorTrust transitions, and predictive degradation examples independently of physical hardware.
+        <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3.5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="text-xs text-blue-900">
+              <span className="font-semibold">DEMO MODE ACTIVE — SIMULATED DATA:</span>{' '}
+              All sensor, motor, LED, and buzzer states below come exclusively from the virtual bench simulator. Physical ESP32 hardware is isolated and never energized by simulated faults.
+            </div>
+            <div className="flex items-center space-x-2 shrink-0 text-xs">
+              <button
+                onClick={() => onDemoControl(demoRunning ? 'STOP' : 'START')}
+                className="px-2.5 py-1.5 rounded-md bg-white border border-blue-300 text-blue-800 hover:bg-blue-100 font-medium flex items-center space-x-1"
+              >
+                {demoRunning ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                <span>{demoRunning ? 'Stop Simulation' : 'Start Simulation'}</span>
+              </button>
+              <button
+                onClick={() => onDemoControl('RESET')}
+                className="px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium flex items-center space-x-1"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset</span>
+              </button>
+            </div>
           </div>
-          <div className="flex items-center space-x-2 shrink-0 text-xs">
+
+          <div className="pt-2 border-t border-blue-200/80 flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="font-mono font-semibold text-blue-900 inline-flex items-center mr-1">
+              <FlaskConical className="w-3.5 h-3.5 mr-1" />
+              DEMO SCENARIOS:
+            </span>
             <button
-              onClick={() => onDemoControl(demoRunning ? 'STOP' : 'START')}
-              className="px-2.5 py-1.5 rounded-md bg-white border border-blue-300 text-blue-800 hover:bg-blue-100 font-medium flex items-center space-x-1"
+              onClick={() => triggerDemoScenario('DRIFT_DHT2_DEMO', 'Sensor Drift (SUSPECT)')}
+              className="px-2 py-1 rounded bg-white border border-amber-300 text-amber-800 hover:bg-amber-50 font-medium"
             >
-              {demoRunning ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              <span>{demoRunning ? 'Stop Simulation' : 'Start Simulation'}</span>
+              Trigger Drift
             </button>
             <button
-              onClick={() => onDemoControl('RESET')}
-              className="px-2.5 py-1.5 rounded-md bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 font-medium flex items-center space-x-1"
+              onClick={() => triggerDemoScenario('SENSOR_OFFLINE', 'Disconnect DHT22 #2 (UNTRUSTED)', 'dht2')}
+              className="px-2 py-1 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium"
             >
-              <RotateCcw className="w-3 h-3" />
-              <span>Reset</span>
+              Simulate Disconnect
             </button>
+            <button
+              onClick={() => triggerDemoScenario('SEVERE_ANOMALY', 'Severe Anomaly (Overheat + Stall)')}
+              className="px-2 py-1 rounded bg-white border border-rose-400 text-rose-900 hover:bg-rose-100 font-semibold"
+            >
+              Severe Anomaly
+            </button>
+            <button
+              onClick={() => triggerDemoScenario('MOTOR_STALL', 'Motor Stall', true)}
+              className="px-2 py-1 rounded bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 font-medium"
+            >
+              Simulate Motor Stall
+            </button>
+            <button
+              onClick={() => triggerDemoScenario('SENSOR_RECOVERY', 'Recovery (REVALIDATING -> NORMAL)')}
+              className="px-2 py-1 rounded bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-50 font-medium"
+            >
+              Simulate Recovery
+            </button>
+            <button
+              onClick={() => triggerDemoScenario('RESET', 'Normal Baseline')}
+              className="px-2 py-1 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-medium"
+            >
+              Normal Condition
+            </button>
+            {demoScenarioMsg && (
+              <span className="ml-auto font-mono text-blue-800 font-medium">{demoScenarioMsg}</span>
+            )}
           </div>
         </div>
       ) : (
@@ -206,20 +284,20 @@ export const OverviewPage: React.FC<Props> = ({
         <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <div className="text-xs text-slate-500">Temperature</div>
           <div className="text-xl font-semibold text-slate-900 font-mono mt-1">
-            {online && telemetry?.dht1_temp != null ? `${telemetry.dht1_temp} °C` : '—'}
+            {online && telemetry?.dht1_temp != null ? `${telemetry.dht1_temp} °C` : (online ? 'SENSOR FAULT' : '—')}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            Peer: {online && telemetry?.dht2_temp != null ? `${telemetry.dht2_temp} °C` : 'NO DATA'}
+          <div className={`text-[11px] mt-0.5 ${online && telemetry?.dht2_temp == null ? 'text-rose-600 font-semibold' : 'text-slate-400'}`}>
+            Peer: {online ? (telemetry?.dht2_temp != null ? `${telemetry.dht2_temp} °C` : 'OFFLINE / FAULT') : 'NO DATA'}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-lg p-3.5">
           <div className="text-xs text-slate-500">Humidity</div>
           <div className="text-xl font-semibold text-slate-900 font-mono mt-1">
-            {online && telemetry?.dht1_hum != null ? `${telemetry.dht1_hum} %` : '—'}
+            {online && telemetry?.dht1_hum != null ? `${telemetry.dht1_hum} %` : (online ? 'SENSOR FAULT' : '—')}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">
-            Peer: {online && telemetry?.dht2_hum != null ? `${telemetry.dht2_hum} %` : 'NO DATA'}
+          <div className={`text-[11px] mt-0.5 ${online && telemetry?.dht2_hum == null ? 'text-rose-600 font-semibold' : 'text-slate-400'}`}>
+            Peer: {online ? (telemetry?.dht2_hum != null ? `${telemetry.dht2_hum} %` : 'OFFLINE / FAULT') : 'NO DATA'}
           </div>
         </div>
 
@@ -251,6 +329,23 @@ export const OverviewPage: React.FC<Props> = ({
           <div className="text-[11px] text-slate-400 mt-0.5">MPU6050 (0x68)</div>
         </div>
       </div>
+
+      {/* Live Motor Monitoring & Hardware Outputs Status */}
+      <MotorMonitoringCard
+        motor={motor}
+        telemetry={telemetry}
+        simulationMode={simulationMode}
+        online={online}
+        compact={true}
+        onNavigateToDetails={() => onNavigate('powershield')}
+      />
+
+      <HardwareOutputsCard
+        outputs={hardwareOutputs}
+        simulationMode={simulationMode}
+        buzzerMuted={buzzerMuted}
+        onToggleBuzzerMute={onToggleBuzzerMute}
+      />
 
       {/* Two Clean Historical Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

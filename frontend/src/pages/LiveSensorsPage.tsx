@@ -6,10 +6,7 @@ import {
   Zap,
   Activity,
   Play,
-  Pause,
-  AlertCircle,
-  TrendingUp,
-  Cpu
+  Pause
 } from 'lucide-react';
 import { TelemetryData } from '../types';
 import { Sparkline } from '../components/Sparkline';
@@ -28,35 +25,61 @@ export const LiveSensorsPage: React.FC<Props> = ({
   simulationMode
 }) => {
   const [isPaused, setIsPaused] = useState(false);
+  const [frozenSnapshot, setFrozenSnapshot] = useState<{
+    telemetry: TelemetryData | null;
+    history: TelemetryData[];
+  } | null>(null);
 
-  // Sparkline data extractions
-  const dht1TempHist = history.map(h => h.dht1_temp ?? 0);
-  const dht1HumHist = history.map(h => h.dht1_hum ?? 0);
-  const dht2TempHist = history.map(h => h.dht2_temp ?? 0);
-  const dht2HumHist = history.map(h => h.dht2_hum ?? 0);
-  const bmpTempHist = history.map(h => h.bmp_temp ?? 0);
-  const bmpPressHist = history.map(h => h.bmp_press ?? 0);
-  const voltHist = history.map(h => h.ina_voltage ?? 0);
-  const currHist = history.map(h => h.ina_current ?? 0);
-  const powerHist = history.map(h => h.ina_power ?? 0);
-  const vibHist = history.map(h => h.mpu_vib_rms ?? 0);
+  const togglePause = () => {
+    if (!isPaused) {
+      setFrozenSnapshot({ telemetry, history });
+      setIsPaused(true);
+    } else {
+      setFrozenSnapshot(null);
+      setIsPaused(false);
+    }
+  };
+
+  const activeTelemetry = isPaused && frozenSnapshot ? frozenSnapshot.telemetry : telemetry;
+  const activeHistory = isPaused && frozenSnapshot ? frozenSnapshot.history : history;
+
+  // Sparkline data extractions (filter out nulls so disconnected sensors don't plot fake zeros)
+  const dht1TempHist = activeHistory.filter(h => h.dht1_temp != null).map(h => h.dht1_temp as number);
+  const dht1HumHist = activeHistory.filter(h => h.dht1_hum != null).map(h => h.dht1_hum as number);
+  const dht2TempHist = activeHistory.filter(h => h.dht2_temp != null).map(h => h.dht2_temp as number);
+  const dht2HumHist = activeHistory.filter(h => h.dht2_hum != null).map(h => h.dht2_hum as number);
+  const bmpTempHist = activeHistory.filter(h => h.bmp_temp != null).map(h => h.bmp_temp as number);
+  const bmpPressHist = activeHistory.filter(h => h.bmp_press != null).map(h => h.bmp_press as number);
+  const voltHist = activeHistory.filter(h => h.ina_voltage != null).map(h => h.ina_voltage as number);
+  const currHist = activeHistory.filter(h => h.ina_current != null).map(h => h.ina_current as number);
+  const powerHist = activeHistory.filter(h => h.ina_power != null).map(h => h.ina_power as number);
+  const vibHist = activeHistory.filter(h => h.mpu_vib_rms != null).map(h => h.mpu_vib_rms as number);
 
   return (
     <div className="space-y-4">
       {/* Top Controls Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-white border border-slate-200 rounded p-3 shadow-xs">
         <div>
-          <h2 className="text-sm font-bold text-slate-800 font-sans">
-            Live Physical Sensor Telemetry
-          </h2>
+          <div className="flex items-center space-x-2">
+            <h2 className="text-sm font-bold text-slate-800 font-sans">
+              {simulationMode ? 'Simulated Sensor Telemetry' : 'Live Physical Sensor Telemetry'}
+            </h2>
+            {simulationMode && (
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 font-bold">
+                SIMULATED
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500 font-medium">
-            Direct I2C and 1-Wire hardware readings sampled every 2000ms
+            {simulationMode
+              ? 'Virtual bench simulator stream sampled every 2000ms (isolated from hardware)'
+              : 'Direct I2C and 1-Wire ESP32 hardware readings'}
           </p>
         </div>
 
         <div className="flex items-center space-x-2 text-xs">
           <button
-            onClick={() => setIsPaused(!isPaused)}
+            onClick={togglePause}
             className={`px-3 py-1.5 rounded font-mono font-medium flex items-center space-x-1 border ${
               isPaused
                 ? 'bg-amber-50 text-amber-700 border-amber-300'
@@ -69,7 +92,7 @@ export const LiveSensorsPage: React.FC<Props> = ({
 
           <span className="text-slate-400">|</span>
           <span className="font-mono text-slate-500">
-            Buffer: {history.length} samples
+            Buffer: {activeHistory.length} samples
           </span>
         </div>
       </div>
@@ -97,8 +120,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
                 <span className="font-mono text-[10px] text-slate-400">Target: 20-30°C</span>
               </div>
               <div className="text-2xl font-bold font-mono text-slate-900 mb-2">
-                {telemetry?.dht1_temp !== null ? `${telemetry?.dht1_temp}°C` : (
-                  <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+                {activeTelemetry?.dht1_temp != null ? `${activeTelemetry.dht1_temp}°C` : (
+                  <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
                 )}
               </div>
               <Sparkline data={dht1TempHist} strokeColor="#2563eb" unit="°C" />
@@ -110,8 +133,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
                 <span className="font-mono text-[10px] text-slate-400">Target: 30-70%</span>
               </div>
               <div className="text-2xl font-bold font-mono text-slate-900 mb-2">
-                {telemetry?.dht1_hum !== null ? `${telemetry?.dht1_hum}%` : (
-                  <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+                {activeTelemetry?.dht1_hum != null ? `${activeTelemetry.dht1_hum}%` : (
+                  <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
                 )}
               </div>
               <Sparkline data={dht1HumHist} strokeColor="#0891b2" unit="%" />
@@ -129,7 +152,7 @@ export const LiveSensorsPage: React.FC<Props> = ({
               </span>
             </div>
             <span className="text-[10px] font-mono bg-slate-200 px-1.5 py-0.5 rounded text-slate-700">
-              GPIO 16 (1-Wire)
+              GPIO 5 (1-Wire)
             </span>
           </div>
 
@@ -140,8 +163,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
                 <span className="font-mono text-[10px] text-slate-400">Target: 20-30°C</span>
               </div>
               <div className="text-2xl font-bold font-mono text-slate-900 mb-2">
-                {telemetry?.dht2_temp !== null ? `${telemetry?.dht2_temp}°C` : (
-                  <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+                {activeTelemetry?.dht2_temp != null ? `${activeTelemetry.dht2_temp}°C` : (
+                  <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
                 )}
               </div>
               <Sparkline data={dht2TempHist} strokeColor="#059669" unit="°C" />
@@ -153,8 +176,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
                 <span className="font-mono text-[10px] text-slate-400">Target: 30-70%</span>
               </div>
               <div className="text-2xl font-bold font-mono text-slate-900 mb-2">
-                {telemetry?.dht2_hum !== null ? `${telemetry?.dht2_hum}%` : (
-                  <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+                {activeTelemetry?.dht2_hum != null ? `${activeTelemetry.dht2_hum}%` : (
+                  <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
                 )}
               </div>
               <Sparkline data={dht2HumHist} strokeColor="#0d9488" unit="%" />
@@ -183,8 +206,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
                 <span className="font-mono text-[10px] text-slate-400">Nominal: ~1013 hPa</span>
               </div>
               <div className="text-2xl font-bold font-mono text-slate-900 mb-2">
-                {telemetry?.bmp_press !== null ? `${telemetry?.bmp_press} hPa` : (
-                  <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+                {activeTelemetry?.bmp_press != null ? `${activeTelemetry.bmp_press} hPa` : (
+                  <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
                 )}
               </div>
               <Sparkline data={bmpPressHist} strokeColor="#9333ea" unit=" hPa" />
@@ -196,8 +219,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
                 <span className="font-mono text-[10px] text-slate-400">Cross-Check Ref</span>
               </div>
               <div className="text-2xl font-bold font-mono text-slate-900 mb-2">
-                {telemetry?.bmp_temp !== null ? `${telemetry?.bmp_temp}°C` : (
-                  <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+                {activeTelemetry?.bmp_temp != null ? `${activeTelemetry.bmp_temp}°C` : (
+                  <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
                 )}
               </div>
               <Sparkline data={bmpTempHist} strokeColor="#7c3aed" unit="°C" />
@@ -223,7 +246,7 @@ export const LiveSensorsPage: React.FC<Props> = ({
             <div className="border border-slate-100 p-2 rounded bg-slate-50/50">
               <div className="text-[11px] text-slate-500 font-medium">BUS VOLTAGE</div>
               <div className="text-xl font-bold font-mono text-slate-900 my-1">
-                {telemetry?.ina_voltage !== null ? `${telemetry?.ina_voltage}V` : '--'}
+                {activeTelemetry?.ina_voltage != null ? `${activeTelemetry.ina_voltage}V` : '--'}
               </div>
               <Sparkline data={voltHist} strokeColor="#d97706" height={42} unit="V" />
             </div>
@@ -231,7 +254,7 @@ export const LiveSensorsPage: React.FC<Props> = ({
             <div className="border border-slate-100 p-2 rounded bg-slate-50/50">
               <div className="text-[11px] text-slate-500 font-medium">CURRENT</div>
               <div className="text-xl font-bold font-mono text-slate-900 my-1">
-                {telemetry?.ina_current !== null ? `${telemetry?.ina_current}A` : '--'}
+                {activeTelemetry?.ina_current != null ? `${activeTelemetry.ina_current}A` : '--'}
               </div>
               <Sparkline data={currHist} strokeColor="#ea580c" height={42} unit="A" />
             </div>
@@ -239,7 +262,7 @@ export const LiveSensorsPage: React.FC<Props> = ({
             <div className="border border-slate-100 p-2 rounded bg-slate-50/50">
               <div className="text-[11px] text-slate-500 font-medium">POWER DRAW</div>
               <div className="text-xl font-bold font-mono text-slate-900 my-1">
-                {telemetry?.ina_power !== null ? `${telemetry?.ina_power}W` : '--'}
+                {activeTelemetry?.ina_power != null ? `${activeTelemetry.ina_power}W` : '--'}
               </div>
               <Sparkline data={powerHist} strokeColor="#b45309" height={42} unit="W" />
             </div>
@@ -269,8 +292,8 @@ export const LiveSensorsPage: React.FC<Props> = ({
               <span className="font-mono text-[10px] text-slate-400">Limit: &lt; 0.45g</span>
             </div>
             <div className="text-3xl font-bold font-mono text-slate-900 mb-2">
-              {telemetry?.mpu_vib_rms !== null ? `${telemetry?.mpu_vib_rms} g` : (
-                <span className="text-rose-500 text-sm">NO DATA / OFFLINE</span>
+              {activeTelemetry?.mpu_vib_rms != null ? `${activeTelemetry.mpu_vib_rms} g` : (
+                <span className="text-rose-500 text-sm">{online ? 'SENSOR FAULT / OFFLINE' : 'AWAITING DATA'}</span>
               )}
             </div>
             <Sparkline data={vibHist} strokeColor="#dc2626" unit="g" />
@@ -282,15 +305,15 @@ export const LiveSensorsPage: React.FC<Props> = ({
             <div className="space-y-1.5 text-xs font-mono">
               <div className="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-100">
                 <span className="text-slate-500 font-bold">X-Axis:</span>
-                <span className="font-semibold text-slate-800">{telemetry?.mpu_ax ?? '--'} g</span>
+                <span className="font-semibold text-slate-800">{activeTelemetry?.mpu_ax ?? '--'} g</span>
               </div>
               <div className="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-100">
                 <span className="text-slate-500 font-bold">Y-Axis:</span>
-                <span className="font-semibold text-slate-800">{telemetry?.mpu_ay ?? '--'} g</span>
+                <span className="font-semibold text-slate-800">{activeTelemetry?.mpu_ay ?? '--'} g</span>
               </div>
               <div className="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-100">
                 <span className="text-slate-500 font-bold">Z-Axis:</span>
-                <span className="font-semibold text-slate-800">{telemetry?.mpu_az ?? '--'} g</span>
+                <span className="font-semibold text-slate-800">{activeTelemetry?.mpu_az ?? '--'} g</span>
               </div>
             </div>
           </div>
@@ -301,15 +324,15 @@ export const LiveSensorsPage: React.FC<Props> = ({
             <div className="space-y-1.5 text-xs font-mono">
               <div className="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-100">
                 <span className="text-slate-500 font-bold">GX:</span>
-                <span className="font-semibold text-slate-800">{telemetry?.mpu_gx ?? '--'} °/s</span>
+                <span className="font-semibold text-slate-800">{activeTelemetry?.mpu_gx ?? '--'} °/s</span>
               </div>
               <div className="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-100">
                 <span className="text-slate-500 font-bold">GY:</span>
-                <span className="font-semibold text-slate-800">{telemetry?.mpu_gy ?? '--'} °/s</span>
+                <span className="font-semibold text-slate-800">{activeTelemetry?.mpu_gy ?? '--'} °/s</span>
               </div>
               <div className="flex justify-between items-center bg-white px-2 py-1 rounded border border-slate-100">
                 <span className="text-slate-500 font-bold">GZ:</span>
-                <span className="font-semibold text-slate-800">{telemetry?.mpu_gz ?? '--'} °/s</span>
+                <span className="font-semibold text-slate-800">{activeTelemetry?.mpu_gz ?? '--'} °/s</span>
               </div>
             </div>
           </div>

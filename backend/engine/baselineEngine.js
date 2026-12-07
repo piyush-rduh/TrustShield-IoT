@@ -8,6 +8,10 @@ class BaselineEngine {
   constructor(alpha = 0.05, maxSamples = 100) {
     this.alpha = alpha; // EWMA smoothing factor
     this.maxSamples = maxSamples;
+    this.reset();
+  }
+
+  reset() {
     this.baselines = {
       dht1_temp: { mean: 25.0, variance: 0.8, stdDev: 0.89, ewma: 25.0, samples: [], min: 20, max: 30 },
       dht1_hum: { mean: 50.0, variance: 5.0, stdDev: 2.23, ewma: 50.0, samples: [], min: 40, max: 65 },

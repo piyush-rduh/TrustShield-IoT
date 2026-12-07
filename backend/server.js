@@ -39,23 +39,205 @@ let latestTelemetry = null;
 let latestTrust = null;
 let latestConsistency = null;
 let latestPredictive = null;
+let latestAnomalies = [];
 let lastPacketTime = 0;
 let realHardwareOnline = false;
 let hardwareConnectState = 'WAITING FOR DEVICE'; // WAITING FOR DEVICE | CONNECTING | CONNECTED | DEVICE OFFLINE
 let demoRunning = false;
+let hardwareMotorCommand = {
+  action: 'NONE',
+  direction: 'NONE',
+  speed: 0,
+  timestamp: null
+};
 
 function getActiveSource() {
   return getSetting('simulation_mode') === 'true' ? 'simulator' : 'hardware';
 }
+
+securityGuard.setActiveSource(getActiveSource());
 
 function resetInMemoryEngines() {
   latestTelemetry = null;
   latestTrust = null;
   latestConsistency = null;
   latestPredictive = null;
+  latestAnomalies = [];
   lastPacketTime = 0;
   realHardwareOnline = false;
   predictiveEngine.reset();
+  trustEngine.reset();
+  baselineEngine.reset();
+  securityGuard.setActiveSource(getActiveSource());
+}
+
+function buildMotorAndOutputs(telemetry, trust, consistency, anomalies = [], simMode = false, isOnline = false) {
+  if (simMode) {
+    const simState = simulator.state;
+    const stallDetected = Boolean(simState.motorStall || consistency?.electro_mechanical?.state === 'MOTOR_STALL_OR_JAM');
+    const motorStatus = !isOnline
+      ? 'STOPPED'
+      : stallDetected
+        ? 'STALLED'
+        : simState.motorRunning
+          ? (simState.motorDirection === 'REVERSE' ? 'REVERSE' : 'RUNNING')
+          : 'STOPPED';
+
+    const hasCritical = anomalies.some(a => a.severity === 'CRITICAL') ||
+      (telemetry?.dht1_temp != null && telemetry.dht1_temp > 45) ||
+      (telemetry?.dht2_temp != null && telemetry.dht2_temp > 45);
+    const hasMissing = Boolean(
+      isOnline && telemetry && (
+        telemetry.dht1_temp === null ||
+        telemetry.dht2_temp === null ||
+        telemetry.bmp_temp === null ||
+        telemetry.ina_voltage === null ||
+        telemetry.mpu_ax === null
+      )
+    );
+    const hasUntrusted = (trust?.overall?.untrustedCount ?? 0) > 0;
+    const hasSuspect = (trust?.overall?.suspectCount ?? 0) > 0 ||
+      trust?.overall?.overallState === 'WARNING' ||
+      trust?.overall?.overallState === 'DEGRADED' ||
+      consistency?.status === 'MARGINAL' ||
+      Object.values(trust?.sensors || {}).some(s => s.state === 'REVALIDATING');
+
+    let condition = 'NORMAL';
+    let greenLed = 'ON';
+    let yellowLed = 'OFF';
+    let redLed = 'OFF';
+    let buzzer = 'INACTIVE';
+
+    if (!isOnline) {
+      condition = 'OFFLINE';
+      greenLed = 'OFF';
+      yellowLed = 'OFF';
+      redLed = 'ON';
+      buzzer = 'ACTIVE';
+    } else if (hasCritical || stallDetected) {
+      condition = 'SEVERE';
+      greenLed = 'OFF';
+      yellowLed = 'OFF';
+      redLed = 'ON';
+      buzzer = 'ACTIVE';
+    } else if (hasUntrusted || hasMissing) {
+      condition = 'SENSOR FAULT';
+      greenLed = 'OFF';
+      yellowLed = 'OFF';
+      redLed = 'ON';
+      buzzer = 'ACTIVE';
+    } else if (hasSuspect) {
+      condition = 'SUSPICIOUS';
+      greenLed = 'OFF';
+      yellowLed = 'ON';
+      redLed = 'OFF';
+      buzzer = 'INACTIVE';
+    }
+
+    const motorHealth = stallDetected || anomalies.some(a => (a.sensor_name === 'INA219' || a.sensor_name === 'MPU6050') && a.severity === 'CRITICAL')
+      ? 'CRITICAL'
+      : anomalies.some(a => a.sensor_name === 'INA219' || a.sensor_name === 'MPU6050' || a.anomaly_type === 'MOTOR_STALL_SUSPECT')
+        ? 'WARNING'
+        : 'NORMAL';
+
+    return {
+      motor: {
+        status: motorStatus,
+        commandedState: simState.lastMotorCommand || 'NONE',
+        confirmedState: motorStatus,
+        rotationConfirmed: true,
+        confirmationMessage: 'SIMULATED — Virtual electro-mechanical bench model',
+        direction: isOnline ? (simState.motorRunning || simState.motorStall ? simState.motorDirection : 'NONE') : 'NONE',
+        speed: isOnline && (simState.motorRunning || simState.motorStall) ? (simState.motorSpeed || 200) : 0,
+        current: isOnline ? (telemetry?.ina_current ?? null) : null,
+        voltage: isOnline ? (telemetry?.ina_voltage ?? null) : null,
+        power: isOnline ? (telemetry?.ina_power ?? null) : null,
+        vibrationRms: isOnline ? (telemetry?.mpu_vib_rms ?? null) : null,
+        health: motorHealth,
+        stallDetected,
+        stallReason: stallDetected ? 'High current with low vibration — possible motor stall.' : null,
+        lastCommand: simState.lastMotorCommand || 'NONE',
+        lastCommandTime: simState.lastMotorCommandTime,
+        lastUpdateTime: isOnline && telemetry?.timestamp ? telemetry.timestamp * 1000 : null,
+        source: 'SIMULATOR',
+        isSimulated: true
+      },
+      hardwareOutputs: {
+        source: 'SIMULATED',
+        reported: true,
+        condition,
+        greenLed,
+        yellowLed,
+        redLed,
+        buzzer
+      }
+    };
+  }
+
+  // Live Hardware Mode: Never infer rotation or physical LED/buzzer state without hardware feedback
+  const stallDetected = Boolean(isOnline && consistency?.electro_mechanical?.state === 'MOTOR_STALL_OR_JAM');
+  const hasEncoderConfirmation = Boolean(isOnline && telemetry && telemetry.motor_confirmed_running === true);
+  const cmdAction = hardwareMotorCommand.action || 'NONE';
+  const isCommandedActive = ['START', 'RUN', 'FORWARD', 'REVERSE'].includes(cmdAction);
+
+  let motorStatus = 'UNKNOWN';
+  if (hasEncoderConfirmation) {
+    motorStatus = telemetry.motor_direction === 'REVERSE' ? 'REVERSE' : 'RUNNING';
+  } else if (stallDetected) {
+    motorStatus = 'STALLED';
+  } else if (cmdAction === 'STOP' || cmdAction === 'OFF') {
+    motorStatus = 'STOPPED';
+  }
+
+  const motorHealth = stallDetected || anomalies.some(a => (a.sensor_name === 'INA219' || a.sensor_name === 'MPU6050') && a.severity === 'CRITICAL')
+    ? 'CRITICAL'
+    : anomalies.some(a => a.sensor_name === 'INA219' || a.sensor_name === 'MPU6050' || a.anomaly_type === 'MOTOR_STALL_SUSPECT')
+      ? 'WARNING'
+      : 'NORMAL';
+
+  const hasOutputsReported = Boolean(
+    isOnline &&
+    telemetry &&
+    (telemetry.led_green !== undefined ||
+      telemetry.led_yellow !== undefined ||
+      telemetry.led_red !== undefined ||
+      telemetry.buzzer_active !== undefined)
+  );
+
+  return {
+    motor: {
+      status: motorStatus,
+      commandedState: cmdAction,
+      confirmedState: hasEncoderConfirmation ? motorStatus : 'UNCONFIRMED',
+      rotationConfirmed: hasEncoderConfirmation,
+      confirmationMessage: isCommandedActive && !hasEncoderConfirmation
+        ? 'COMMAND SENT — PHYSICAL ROTATION UNCONFIRMED'
+        : (!hasEncoderConfirmation ? 'No encoder/tachometer feedback — INA219 & MPU6050 provide supporting diagnostics only.' : null),
+      direction: hardwareMotorCommand.direction || 'NONE',
+      speed: isCommandedActive ? hardwareMotorCommand.speed : 0,
+      current: isOnline ? (telemetry?.ina_current ?? null) : null,
+      voltage: isOnline ? (telemetry?.ina_voltage ?? null) : null,
+      power: isOnline ? (telemetry?.ina_power ?? null) : null,
+      vibrationRms: isOnline ? (telemetry?.mpu_vib_rms ?? null) : null,
+      health: motorHealth,
+      stallDetected,
+      stallReason: stallDetected ? 'High current with low vibration — possible motor stall.' : null,
+      lastCommand: cmdAction,
+      lastCommandTime: hardwareMotorCommand.timestamp,
+      lastUpdateTime: isOnline && telemetry?.timestamp ? telemetry.timestamp * 1000 : null,
+      source: 'HARDWARE',
+      isSimulated: false
+    },
+    hardwareOutputs: {
+      source: 'HARDWARE',
+      reported: hasOutputsReported,
+      condition: hasOutputsReported ? 'REPORTED' : 'NOT REPORTED',
+      greenLed: hasOutputsReported && telemetry.led_green !== undefined ? (telemetry.led_green ? 'ON' : 'OFF') : 'NOT REPORTED',
+      yellowLed: hasOutputsReported && telemetry.led_yellow !== undefined ? (telemetry.led_yellow ? 'ON' : 'OFF') : 'NOT REPORTED',
+      redLed: hasOutputsReported && telemetry.led_red !== undefined ? (telemetry.led_red ? 'ON' : 'OFF') : 'NOT REPORTED',
+      buzzer: hasOutputsReported && telemetry.buzzer_active !== undefined ? (telemetry.buzzer_active ? 'ACTIVE' : 'INACTIVE') : 'NOT REPORTED'
+    }
+  };
 }
 
 // Broadcast helper for WebSockets
@@ -258,6 +440,10 @@ function processIncomingTelemetry(packet, clientIp = '127.0.0.1') {
     hardwareConnectState = 'CONNECTED';
   }
 
+  const simMode = pktSource === 'simulator';
+  latestAnomalies = anomalies;
+  const motorAndOutputs = buildMotorAndOutputs(latestTelemetry, trust, consistency, anomalies, simMode, true);
+
   // Broadcast to WebSockets
   broadcast('TELEMETRY_UPDATE', {
     telemetry: latestTelemetry,
@@ -265,7 +451,9 @@ function processIncomingTelemetry(packet, clientIp = '127.0.0.1') {
     consistency,
     baselines: baselineEngine.getAllBaselines(),
     anomalies,
-    predictive
+    predictive,
+    motor: motorAndOutputs.motor,
+    hardwareOutputs: motorAndOutputs.hardwareOutputs
   });
 
   return { verified: true, anomaliesCount: anomalies.length };
@@ -328,6 +516,15 @@ app.get('/api/telemetry/live', (req, res) => {
       ? 'CONNECTED'
       : hardwareConnectState;
 
+  const motorAndOutputs = buildMotorAndOutputs(
+    isOnline ? latestTelemetry : null,
+    latestTrust,
+    latestConsistency,
+    latestAnomalies,
+    simMode,
+    isOnline
+  );
+
   res.json({
     online: isOnline,
     simulationMode: simMode,
@@ -338,7 +535,9 @@ app.get('/api/telemetry/live', (req, res) => {
     trust: latestTrust,
     consistency: latestConsistency,
     baselines: baselineEngine.getAllBaselines(),
-    predictive: latestPredictive
+    predictive: latestPredictive,
+    motor: motorAndOutputs.motor,
+    hardwareOutputs: motorAndOutputs.hardwareOutputs
   });
 });
 
@@ -621,33 +820,55 @@ app.post('/api/device/motor', (req, res) => {
   }
 
   // Audit log legitimate motor activation
+  const isSim = getSetting('simulation_mode') === 'true';
+  const normAction = String(action || '').toUpperCase();
+  const cmdSpeed = normAction === 'STOP' || normAction === 'OFF' ? 0 : (Number(speed) || 200);
+  const cmdDirection = normAction === 'REVERSE' ? 'REVERSE' : (normAction === 'STOP' || normAction === 'OFF' ? 'NONE' : 'FORWARD');
+
   insertSecurityEvent.run({
     timestamp: Math.floor(Date.now() / 1000),
     event_type: 'AUDIT',
     severity: 'INFO',
-    details: `Motor command dispatched: action=${action}, speed=${speed || 0}`,
+    details: `[${isSim ? 'SIMULATOR' : 'HARDWARE'}] Motor command dispatched: action=${normAction}, direction=${cmdDirection}, speed=${cmdSpeed}`,
     client_ip: req.socket.remoteAddress,
     seq_num: 0,
     source: getActiveSource()
   });
 
-  // If in simulator mode, update simulator state
-  if (getSetting('simulation_mode') === 'true') {
-    simulator.state.motorRunning = action === 'START' || action === 'RUN';
+  if (isSim) {
+    // Demo Mode: modify simulator state ONLY, NEVER dispatch to physical ESP32 hardware
+    simulator.setMotorCommand(normAction, cmdSpeed);
+    return res.json({
+      status: 'COMMAND_DISPATCHED',
+      target: 'SIMULATOR',
+      action: normAction,
+      direction: cmdDirection,
+      speed: cmdSpeed
+    });
   }
 
-  // Broadcast actuator command to connected ESP32 client
+  // Live Hardware Mode: record commanded state & broadcast to physical ESP32 client
+  hardwareMotorCommand = {
+    action: normAction,
+    direction: cmdDirection,
+    speed: cmdSpeed,
+    timestamp: Date.now()
+  };
+
   broadcast('DEVICE_COMMAND', {
     target: 'MOTOR',
-    action,
-    speed: speed || 200,
+    action: normAction,
+    direction: cmdDirection,
+    speed: cmdSpeed,
     timestamp: Date.now()
   });
 
   res.json({
     status: 'COMMAND_DISPATCHED',
-    action,
-    speed: speed || 200
+    target: 'HARDWARE',
+    action: normAction,
+    direction: cmdDirection,
+    speed: cmdSpeed
   });
 });
 
@@ -659,7 +880,7 @@ app.post('/api/simulator/inject', (req, res) => {
   const { type, param } = req.body;
 
   if (type === 'TEMP_DRIFT' || type === 'DRIFT_DHT2_DEMO') {
-    simulator.injectDhtDrift(parseFloat(param || 3.2), 'dht2');
+    simulator.injectDhtDrift(parseFloat(param || 3.6), 'dht2');
   } else if (type === 'SUSPICIOUS_READING') {
     simulator.injectSuspiciousReading();
   } else if (type === 'SEVERE_ANOMALY') {
